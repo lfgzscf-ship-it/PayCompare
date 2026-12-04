@@ -10,23 +10,3 @@
 - 支持通过 Visa 或 Mastercard 官网查询汇率。
 
 汇率使用 [Frankfurter](https://frankfurter.dev/) 提供的公开参考汇率，通常每日更新，不代表银行卡或支付渠道的最终入账汇率。
-
-## 构建
-
-使用 Android Studio 打开项目并同步 Gradle，然后运行 `app` 配置。
-
-也可以在 Windows PowerShell 中执行：
-
-```powershell
-./gradlew.bat assembleDebug
-```
-
-Debug APK 输出在 `app/build/outputs/apk/debug/app-debug.apk`。
-
-## 项目结构
-
-- `app/`：Android 应用源码和资源。
-- `gradle/`、`gradlew`、`gradlew.bat`：Gradle Wrapper。
-- `build.gradle.kts`、`settings.gradle.kts`：Gradle 项目配置。
-
-`local.properties` 保存本机 Android SDK 路径，不应提交到版本库。它已由 `.gitignore` 排除。
