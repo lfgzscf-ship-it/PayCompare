@@ -24,6 +24,8 @@ import android.os.Looper
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -50,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var spendCurrency: Spinner
     private lateinit var voucherCurrency: Spinner
     private lateinit var liveRateNote: TextView
+    private lateinit var refreshRateButton: TextView
     private lateinit var couponHeader: TextView
     private lateinit var breakEvenHeader: TextView
     private lateinit var tableNote: TextView
@@ -59,6 +62,12 @@ class MainActivity : Activity() {
     private val currencyNames = mapOf("PLN" to "波兰兹罗提", "CNY" to "人民币", "USD" to "美元", "EUR" to "欧元", "GBP" to "英镑", "JPY" to "日元", "KRW" to "韩元", "HKD" to "港币", "SGD" to "新加坡元", "AUD" to "澳元", "CAD" to "加元", "CHF" to "瑞士法郎", "THB" to "泰铢", "INR" to "印度卢比", "NZD" to "新西兰元", "SEK" to "瑞典克朗", "NOK" to "挪威克朗", "DKK" to "丹麦克朗", "CZK" to "捷克克朗", "HUF" to "匈牙利福林", "TRY" to "土耳其里拉", "MXN" to "墨西哥比索", "BRL" to "巴西雷亚尔", "ZAR" to "南非兰特", "IDR" to "印尼盾", "MYR" to "马来西亚林吉特", "PHP" to "菲律宾比索", "ILS" to "以色列新谢克尔", "ISK" to "冰岛克朗", "RON" to "罗马尼亚列伊", "BGN" to "保加利亚列弗")
     private var currentRate = 1.0
     private var rateRequestId = 0
+    private var lastCurrencyPair: Pair<String, String>? = null
+    private var lastAttemptTimeMs = 0L
+    private var lastSuccessTimeMs = 0L
+    private var lastFetchDay = ""
+    private var isProgrammaticRateUpdate = false
+    private var ratesEditedManually = false
     private var tab = 0
     private var rateMode = 0
     private var rateProvider = 0
@@ -90,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
-        brandLabel = label("多币种 · 支付比价", 11, muted, true)
+        brandLabel = label("多币种 · 支付比价 · v1.1", 11, muted, true)
         body.addView(brandLabel)
         body.addView(label("哪种支付更划算？", 28, ink, true).apply { setPadding(0, dp(7), 0, dp(3)) })
         body.addView(label("输入金额，比较支付宝红包与微信支付的实际支出。", 13, muted, false).apply { setPadding(0, 0, 0, dp(18)) })
@@ -142,8 +151,21 @@ class MainActivity : Activity() {
         rateRows.addView(fieldColumn("支付宝 · 万事达", masterField), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         rateRows.addView(fieldColumn("微信支付", wechatField), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         rates.addView(rateRows)
-        liveRateNote = label("参考汇率加载中…", 11, muted, false).apply { setPadding(0, dp(8), 0, 0) }
-        rates.addView(liveRateNote)
+        val rateNoteRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        liveRateNote = label("实时汇率加载中…", 11, muted, false).apply { setLineSpacing(dp(2).toFloat(), 1f) }
+        refreshRateButton = label("刷新汇率", 11, green, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = shape(Color.rgb(228, 239, 234), 9)
+            setOnClickListener { fetchLiveRate(applyToFields = true) }
+        }
+        rateNoteRow.addView(liveRateNote, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        rateNoteRow.addView(refreshRateButton)
+        rates.addView(rateNoteRow)
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = shape(Color.rgb(245, 246, 242), 13); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         modeManual = label("手动设置", 12, muted, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9)); setOnClickListener { setRateMode(0) } }
         modeLookup = label("官网查询后带入", 12, muted, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9)); setOnClickListener { setRateMode(1) } }
@@ -184,26 +206,38 @@ class MainActivity : Activity() {
         body.addView(label("计算说明", 12, muted, true).apply { setPadding(2, dp(17), 0, dp(4)) })
         calculationNote = label("", 12, muted, false).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(2, 0, 2, dp(8)) }
         body.addView(calculationNote)
+        body.addView(label("更新说明 (v1.1)", 12, muted, true).apply { setPadding(2, dp(10), 0, dp(4)) })
+        body.addView(label("• 接入按小时更新的实时参考汇率及多数据源自动回退，解决周末仅显示工作日汇率的问题。\n• 新增「刷新汇率」按钮与切回前台自动检查更新，并保留手动编辑的汇率。", 12, muted, false).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(2, 0, 2, dp(8)) })
 
         listOf(plnField, voucherField, masterField, wechatField).forEach { edit ->
             edit.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updateResults() }
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    if (!isProgrammaticRateUpdate && (edit === masterField || edit === wechatField)) {
+                        ratesEditedManually = true
+                    }
+                    updateResults()
+                }
                 override fun afterTextChanged(s: Editable?) {}
             })
         }
+        lastCurrencyPair = Pair(spendCode(), voucherCode())
         val currencyListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val pair = Pair(spendCode(), voucherCode())
+                if (pair == lastCurrencyPair) return
+                lastCurrencyPair = pair
                 updateCurrencyHints()
-                fetchLiveRate()
+                refreshRateModeUi()
+                fetchLiveRate(applyToFields = true)
                 updateResults()
             }
         }
         spendCurrency.onItemSelectedListener = currencyListener
         voucherCurrency.onItemSelectedListener = currencyListener
         updateCurrencyHints()
-        fetchLiveRate()
+        fetchLiveRate(applyToFields = true)
     }
 
     private fun currencySpinner(selected: String) = Spinner(this).apply {
@@ -229,46 +263,130 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun fetchLiveRate() {
+    private data class RateResult(val rate: Double, val label: String)
+
+    override fun onResume() {
+        super.onResume()
+        if (!::liveRateNote.isInitialized) return
+        val now = System.currentTimeMillis()
+        val today = currentDayString()
+        val shouldRefresh = now - lastAttemptTimeMs > 2000L &&
+            (lastSuccessTimeMs == 0L || today != lastFetchDay || now - lastSuccessTimeMs > 10 * 60 * 1000L)
+        if (shouldRefresh) {
+            fetchLiveRate(applyToFields = !ratesEditedManually)
+        }
+    }
+
+    private fun currentDayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+
+    private fun setRateFields(rateText: String) {
+        isProgrammaticRateUpdate = true
+        try {
+            masterField.setText(rateText)
+            wechatField.setText(rateText)
+            ratesEditedManually = false
+        } finally {
+            isProgrammaticRateUpdate = false
+        }
+    }
+
+    private fun fetchLiveRate(applyToFields: Boolean = true) {
         if (!::liveRateNote.isInitialized) return
         val base = spendCode()
         val quote = voucherCode()
         val request = ++rateRequestId
+        lastAttemptTimeMs = System.currentTimeMillis()
         if (base == quote) {
             currentRate = 1.0
-            masterField.setText("1.0")
-            wechatField.setText("1.0")
+            lastSuccessTimeMs = lastAttemptTimeMs
+            lastFetchDay = currentDayString()
+            if (applyToFields) setRateFields("1.0")
             liveRateNote.text = "1 $base = 1 $quote"
+            refreshRateButton.isEnabled = true
+            refreshRateButton.alpha = 1f
             updateResults()
             return
         }
-        liveRateNote.text = "正在获取 $base → $quote 最新工作日汇率…"
+        refreshRateButton.isEnabled = false
+        refreshRateButton.alpha = 0.5f
+        liveRateNote.text = "正在获取 $base → $quote 实时参考汇率…"
         Thread {
-            var rate: Double? = null
-            var date = ""
-            try {
-                val connection = URL("https://api.frankfurter.dev/v1/latest?base=$base&symbols=$quote").openConnection() as HttpURLConnection
-                connection.connectTimeout = 8000
-                connection.readTimeout = 8000
-                connection.setRequestProperty("Accept", "application/json")
-                val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                rate = json.getJSONObject("rates").optDouble(quote).takeIf { it > 0.0 }
-                date = json.optString("date")
-                connection.disconnect()
-            } catch (_: Exception) {}
+            val result = fetchLatestRate(base, quote)
             Handler(Looper.getMainLooper()).post {
                 if (request != rateRequestId) return@post
-                if (rate != null) {
-                    currentRate = rate!!
-                    masterField.setText(String.format(Locale.US, "%.6f", currentRate))
-                    wechatField.setText(String.format(Locale.US, "%.6f", currentRate))
-                    liveRateNote.text = "最新工作日参考汇率（$date）：1 $base = ${String.format(Locale.US, "%.6f", currentRate)} $quote；支付渠道实际汇率可能不同。"
+                refreshRateButton.isEnabled = true
+                refreshRateButton.alpha = 1f
+                if (result != null) {
+                    currentRate = result.rate
+                    lastSuccessTimeMs = System.currentTimeMillis()
+                    lastFetchDay = currentDayString()
+                    val formatted = String.format(Locale.US, "%.6f", currentRate)
+                    if (applyToFields) setRateFields(formatted)
+                    val suffix = if (applyToFields) "；支付渠道实际汇率可能不同。" else "；当前保留手动输入，点击“刷新汇率”可填入。"
+                    liveRateNote.text = "实时参考汇率（${result.label}）：1 $base = $formatted $quote$suffix"
                     updateResults()
                 } else {
-                    liveRateNote.text = "汇率获取失败，保留当前输入值；请检查网络或手动填写汇率。"
+                    liveRateNote.text = "汇率获取失败，保留当前输入值；请检查网络或点击“刷新汇率”。"
                 }
             }
         }.start()
+    }
+
+    private fun fetchLatestRate(base: String, quote: String): RateResult? {
+        requestJson("https://api.exchangerate.fun/latest?base=$base")?.let { json ->
+            val rate = json.optJSONObject("rates")?.optDouble(quote)?.takeIf { !it.isNaN() && it > 0.0 }
+            if (rate != null) {
+                val ts = json.optLong("timestamp", 0L)
+                val label = if (ts > 0L) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts * 1000L))
+                } else "实时"
+                return RateResult(rate, label)
+            }
+        }
+        requestJson("https://api.frankfurter.dev/v2/rate/$base/$quote")?.let { json ->
+            val rate = json.optDouble("rate").takeIf { !it.isNaN() && it > 0.0 }
+            if (rate != null) {
+                val date = json.optString("date").ifBlank { "最新" }
+                return RateResult(rate, "$date · 参考")
+            }
+        }
+        val baseLower = base.lowercase(Locale.US)
+        val quoteLower = quote.lowercase(Locale.US)
+        requestJson("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/$baseLower.json")?.let { json ->
+            val rate = json.optJSONObject(baseLower)?.optDouble(quoteLower)?.takeIf { !it.isNaN() && it > 0.0 }
+            if (rate != null) {
+                val date = json.optString("date").ifBlank { "最新" }
+                return RateResult(rate, "$date · 参考")
+            }
+        }
+        requestJson("https://api.frankfurter.dev/v1/latest?base=$base&symbols=$quote")?.let { json ->
+            val rate = json.optJSONObject("rates")?.optDouble(quote)?.takeIf { !it.isNaN() && it > 0.0 }
+            if (rate != null) {
+                val date = json.optString("date").ifBlank { "工作日" }
+                return RateResult(rate, "$date · 工作日")
+            }
+        }
+        return null
+    }
+
+    private fun requestJson(urlString: String): JSONObject? {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            if (connection.responseCode !in 200..299) return null
+            val bodyText = connection.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(bodyText)
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     private fun selectTab(which: Int) {
